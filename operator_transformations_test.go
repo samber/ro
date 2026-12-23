@@ -266,8 +266,74 @@ func TestOperatorTransformationMapErr(t *testing.T) { //nolint:paralleltest
 	})
 }
 
+func TestOperatorTransformationMapErrWithContext(t *testing.T) {
+	t.Parallel()
+	is := assert.New(t)
+
+	type ctxKey string
+
+	subscriberKey, projectKey := ctxKey("subscriber"), ctxKey("project")
+	notified := []any{}
+
+	sub := MapErrWithContext(func(ctx context.Context, v int) (int, context.Context, error) {
+		is.Equal("subscriber", ctx.Value(subscriberKey))
+
+		newCtx := context.WithValue(ctx, projectKey, v)
+		if v == 30 {
+			return 0, newCtx, assert.AnError
+		}
+
+		return v * 2, newCtx, nil
+	})(Just(10, 20, 30, 40)).SubscribeWithContext(
+		context.WithValue(context.Background(), subscriberKey, "subscriber"),
+		NewObserverWithContext(
+			func(ctx context.Context, value int) {
+				notified = append(notified, value, ctx.Value(projectKey))
+			},
+			func(ctx context.Context, err error) {
+				notified = append(notified, err, ctx.Value(projectKey))
+			},
+			func(ctx context.Context) { is.Fail("complete") },
+		),
+	)
+	sub.Unsubscribe()
+
+	// each notification is followed by the value that project stored in the context
+	is.Equal([]any{20, 10, 40, 20, assert.AnError, 30}, notified)
+}
+
 func TestOperatorTransformationMapErrI(t *testing.T) { //nolint:paralleltest
-	// @TODO: Implement tests
+	testWithTimeout(t, 500*time.Millisecond)
+
+	t.Run("index matches item position and restarts on each subscription", func(t *testing.T) { //nolint:paralleltest
+		is := assert.New(t)
+
+		obs := MapErrI(func(v int, i int64) (int64, error) {
+			return int64(v) + i, nil
+		})(Just(10, 20, 30))
+
+		for n := 0; n < 2; n++ {
+			values, err := Collect(obs)
+			is.Equal([]int64{10, 21, 32}, values)
+			is.NoError(err)
+		}
+	})
+
+	t.Run("empty source", func(t *testing.T) { //nolint:paralleltest
+		is := assert.New(t)
+
+		values, err := Collect(MapErrI(func(v int, _ int64) (int, error) { return v, nil })(Empty[int]()))
+		is.Equal([]int{}, values)
+		is.NoError(err)
+	})
+
+	t.Run("error propagation", func(t *testing.T) { //nolint:paralleltest
+		is := assert.New(t)
+
+		values, err := Collect(MapErrI(func(v int, _ int64) (int, error) { return v, nil })(Throw[int](assert.AnError)))
+		is.Equal([]int{}, values)
+		is.EqualError(err, assert.AnError.Error())
+	})
 
 	is := assert.New(t)
 
@@ -307,6 +373,42 @@ func TestOperatorTransformationMapErrI(t *testing.T) { //nolint:paralleltest
 	is.Equal([]int{0, 1}, values)
 	is.EqualError(err, assert.AnError.Error())
 	is.Eventually(func() bool { return atomic.LoadInt32(&tornDown) == 1 }, time.Second, time.Millisecond)
+}
+
+func TestOperatorTransformationMapErrIWithContext(t *testing.T) {
+	t.Parallel()
+	is := assert.New(t)
+
+	type ctxKey string
+
+	subscriberKey, projectKey := ctxKey("subscriber"), ctxKey("project")
+	notified := []any{}
+
+	sub := MapErrIWithContext(func(ctx context.Context, v int, i int64) (int, context.Context, error) {
+		is.Equal("subscriber", ctx.Value(subscriberKey))
+
+		newCtx := context.WithValue(ctx, projectKey, i)
+		if i == 2 {
+			return 0, newCtx, assert.AnError
+		}
+
+		return v * 2, newCtx, nil
+	})(Just(10, 20, 30, 40)).SubscribeWithContext(
+		context.WithValue(context.Background(), subscriberKey, "subscriber"),
+		NewObserverWithContext(
+			func(ctx context.Context, value int) {
+				notified = append(notified, value, ctx.Value(projectKey))
+			},
+			func(ctx context.Context, err error) {
+				notified = append(notified, err, ctx.Value(projectKey))
+			},
+			func(ctx context.Context) { is.Fail("complete") },
+		),
+	)
+	sub.Unsubscribe()
+
+	// each notification is followed by the index that project stored in the context
+	is.Equal([]any{20, int64(0), 40, int64(1), assert.AnError, int64(2)}, notified)
 }
 
 func TestOperatorTransformationFlatMap(t *testing.T) {
